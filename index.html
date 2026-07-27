@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<title>مصروف البيت</title>
+<meta name="description" content="دفتر مصاريف البيت الشهري" />
+
+<link rel="manifest" href="manifest.json" />
+<link rel="icon" href="icon-192.png" type="image/png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="مصروف البيت" />
+<meta name="theme-color" content="#0E2B22" />
+<meta name="mobile-web-app-capable" content="yes" />
+
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.4/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+<style>
+  html, body { margin: 0; padding: 0; background: #0E2B22; }
+  #root { min-height: 100vh; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="fallback-msg" style="min-height:100vh;display:flex;align-items:center;justify-content:center;color:#8FA396;font-family:sans-serif;font-size:14px;text-align:center;padding:24px;line-height:1.8;">
+    جاري التحميل...
+  </div>
+</div>
+
+<script>
+  window.__appErrors = [];
+  window.addEventListener('error', function (e) {
+    window.__appErrors.push((e.message || String(e.error || e)));
+  });
+  setTimeout(function () {
+    if (window.__appMounted) return;
+    var el = document.getElementById('fallback-msg');
+    if (!el) return;
+    if (window.__appErrors.length) {
+      el.textContent = 'صار خطأ بالتحميل: ' + window.__appErrors.join(' | ');
+    } else {
+      el.textContent = 'التطبيق ما قدر يتحمّل — تأكد من اتصال الإنترنت وجرب تفتح الملف بمتصفح عادي (Chrome/Safari) مباشرة بدل معاينة داخل تطبيق تاني.';
+    }
+  }, 6000);
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef } = React;
+
+const CATEGORIES = [
+  { id: 'household', label: 'أدوات منزلية', emoji: '🏠', color: '#6E93B0' },
+  { id: 'food', label: 'طعام', emoji: '🍽️', color: '#E0A458' },
+  { id: 'kitchen', label: 'حاجات مطبخ', emoji: '🍳', color: '#C97D5D' },
+  { id: 'other', label: 'أخرى', emoji: '📦', color: '#9B7EA3' },
+];
+
+const PERSON_TAGS = [
+  { id: 'radwan', label: 'رضوان', letter: 'ر' },
+  { id: 'ghadeer', label: 'غدير', letter: 'غ' },
+  { id: 'home', label: 'منزل', letter: 'م' },
+  { id: 'gifts', label: 'هدايا', letter: 'ه' },
+];
+
+const LEVANT_MONTHS = [
+  'كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران',
+  'تموز', 'آب', 'أيلول', 'تشرين الأول', 'تشرين الثاني', 'كانون الأول',
+];
+
+const COLORS = {
+  bg: '#0E2B22',
+  surface: '#153A2E',
+  surfaceBorder: 'rgba(201,162,39,0.16)',
+  gold: '#C9A227',
+  textPrimary: '#F3EDE0',
+  textMuted: '#8FA396',
+  textFaint: '#5C6E63',
+  danger: '#B0524F',
+};
+
+const STORAGE_KEY = 'household-expenses-data';
+
+function getTodayStr() {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatAmount(num) {
+  const rounded = Math.round((num + Number.EPSILON) * 100) / 100;
+  return rounded % 1 === 0 ? String(rounded) : rounded.toFixed(2);
+}
+
+function formatDate(dateStr) {
+  const bits = dateStr.split('-').map(Number);
+  const day = bits[2];
+  const month = bits[1];
+  return `${day} ${LEVANT_MONTHS[month - 1]}`;
+}
+
+function getPersonId(expense) {
+  return expense.person || 'home';
+}
+
+function loadInitial() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+        currency: typeof parsed.currency === 'string' ? parsed.currency : '₪',
+      };
+    }
+  } catch (e) {}
+  return { expenses: [], currency: '₪' };
+}
+
+function persist(nextExpenses, nextCurrency) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ expenses: nextExpenses, currency: nextCurrency }));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function useCountUp(value, duration = 650) {
+  const [display, setDisplay] = useState(value);
+  const prevValue = useRef(value);
+  const rafRef = useRef(null);
+
+  useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReduced) {
+      setDisplay(value);
+      prevValue.current = value;
+      return undefined;
+    }
+
+    const start = prevValue.current;
+    const end = value;
+    const startTime = performance.now();
+    cancelAnimationFrame(rafRef.current);
+
+    function tick(now) {
+      const elapsed = now - startTime;
+      const progress = Math.min(elapsed / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setDisplay(start + (end - start) * eased);
+      if (progress < 1) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        prevValue.current = end;
+        setDisplay(end);
+      }
+    }
+    rafRef.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [value, duration]);
+
+  return display;
+}
+
+function Glyph({ size, color, children }) {
+  return <span style={{ fontSize: size, color: color, lineHeight: 1 }}>{children}</span>;
+}
+
+function HouseholdExpenses() {
+  const [expenses, setExpenses] = useState(() => loadInitial().expenses);
+  const [currency, setCurrency] = useState(() => loadInitial().currency);
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('food');
+  const [person, setPerson] = useState('home');
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(getTodayStr());
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const [exportError, setExportError] = useState(false);
+  const [breakdownView, setBreakdownView] = useState('type');
+
+  const total = expenses.reduce((s, e) => s + e.amount, 0);
+  const animatedTotal = useCountUp(total);
+
+  const categoryTotals = CATEGORIES.reduce((acc, cat) => {
+    acc[cat.id] = expenses
+      .filter((e) => e.category === cat.id)
+      .reduce((s, e) => s + e.amount, 0);
+    return acc;
+  }, {});
+
+  const personTotals = PERSON_TAGS.reduce((acc, p) => {
+    acc[p.id] = expenses
+      .filter((e) => getPersonId(e) === p.id)
+      .reduce((s, e) => s + e.amount, 0);
+    return acc;
+  }, {});
+
+  const now = new Date();
+  const monthLabel = `${LEVANT_MONTHS[now.getMonth()]} ${now.getFullYear()}`;
+
+  const canAdd = name.trim().length > 0 && !Number.isNaN(parseFloat(amount)) && parseFloat(amount) > 0;
+
+  const totalStr = formatAmount(animatedTotal);
+  const totalFontSize = totalStr.length > 7 ? 22 : totalStr.length > 5 ? 27 : 34;
+
+  const sortedExpenses = [...expenses].sort((a, b) => {
+    if (a.date === b.date) return b.id.localeCompare(a.id);
+    return b.date.localeCompare(a.date);
+  });
+
+  const handleAdd = () => {
+    if (!canAdd) return;
+    const newExpense = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: name.trim(),
+      category,
+      person,
+      amount: parseFloat(amount),
+      date: date || getTodayStr(),
+    };
+    const updated = [newExpense, ...expenses];
+    setExpenses(updated);
+    setSaveError(!persist(updated, currency));
+    setName('');
+    setAmount('');
+    setDate(getTodayStr());
+  };
+
+  const handleDelete = (id) => {
+    const updated = expenses.filter((e) => e.id !== id);
+    setExpenses(updated);
+    setSaveError(!persist(updated, currency));
+  };
+
+  const handleReset = () => {
+    setExpenses([]);
+    setSaveError(!persist([], currency));
+    setShowResetConfirm(false);
+  };
+
+  const handleCurrencyChange = (cur) => {
+    setCurrency(cur);
+    setSaveError(!persist(expenses, cur));
+  };
+
+  const handleExport = () => {
+    if (expenses.length === 0) return;
+    try {
+      const rows = sortedExpenses.map((e) => {
+        const cat = CATEGORIES.find((c) => c.id === e.category) || CATEGORIES[3];
+        const p = PERSON_TAGS.find((pt) => pt.id === getPersonId(e)) || PERSON_TAGS[2];
+        return {
+          'التاريخ': formatDate(e.date),
+          'الغرض': e.name,
+          'القسم': cat.label,
+          'لمين': p.label,
+          'المبلغ': e.amount,
+          'العملة': currency,
+        };
+      });
+      rows.push({ 'التاريخ': '', 'الغرض': 'الإجمالي', 'القسم': '', 'لمين': '', 'المبلغ': total, 'العملة': currency });
+
+      const worksheet = XLSX.utils.json_to_sheet(rows);
+      worksheet['!cols'] = [{ wch: 14 }, { wch: 26 }, { wch: 16 }, { wch: 10 }, { wch: 10 }, { wch: 8 }];
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'مصروف البيت');
+      XLSX.writeFile(workbook, `مصروف-البيت-${monthLabel.replace(/\s+/g, '-')}.xlsx`);
+      setExportError(false);
+    } catch (e) {
+      setExportError(true);
+    }
+  };
+
+  return (
+    <div className="min-h-screen relative" style={{ background: COLORS.bg }} dir="rtl">
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Reem+Kufi:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+        * { box-sizing: border-box; }
+        input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.7) sepia(1) saturate(3) hue-rotate(5deg); cursor: pointer; }
+        input::placeholder { color: ${COLORS.textFaint}; }
+        input:focus { box-shadow: 0 0 0 2px rgba(201,162,39,0.5); border-color: ${COLORS.gold}; }
+        button:focus-visible { outline: 2px solid ${COLORS.gold}; outline-offset: 2px; }
+        button { border: none; cursor: pointer; font: inherit; }
+        button:hover { opacity: 0.88; }
+        button:active { transform: scale(0.97); }
+        @keyframes fadeSlideIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+        @media (prefers-reduced-motion: reduce) {
+          * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+        }
+      `}</style>
+
+      <div
+        className="fixed inset-0 pointer-events-none"
+        style={{
+          opacity: 0.035,
+          backgroundImage: `repeating-linear-gradient(0deg, ${COLORS.gold} 0px, ${COLORS.gold} 1px, transparent 1px, transparent 28px)`,
+        }}
+      />
+
+      <div className="relative max-w-md mx-auto px-4 py-7" style={{ maxWidth: 448, margin: '0 auto', padding: '28px 16px' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 4 }}>
+          <div>
+            <div style={{ color: COLORS.gold, fontFamily: "'Cairo', sans-serif", fontSize: 11, letterSpacing: '0.15em', marginBottom: 4 }}>
+              دفتر البيت الشهري
+            </div>
+            <h1 style={{ color: COLORS.textPrimary, fontFamily: "'Reem Kufi', sans-serif", fontSize: 24, lineHeight: 1.2, margin: 0, fontWeight: 400 }}>
+              مصروف البيت
+            </h1>
+          </div>
+          <div style={{ display: 'flex', gap: 4, padding: 4, borderRadius: 999, background: 'rgba(255,255,255,0.05)', marginTop: 4 }}>
+            {['₪', 'د.أ', '$'].map((cur) => (
+              <button
+                key={cur}
+                type="button"
+                onClick={() => handleCurrencyChange(cur)}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  background: currency === cur ? COLORS.gold : 'transparent',
+                  color: currency === cur ? COLORS.bg : COLORS.textMuted,
+                  fontFamily: "'IBM Plex Mono', monospace",
+                  fontSize: 12,
+                  fontWeight: currency === cur ? 700 : 400,
+                }}
+                aria-label={`عرض بعملة ${cur}`}
+              >
+                {cur}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 12, marginTop: 0, marginBottom: 24 }}>
+          سجّل كل غرض تشتريه للبيت وتابع مصروفك أول بأول
+        </p>
+
+        {/* Coin / seal total */}
+        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 28 }}>
+          <div style={{ position: 'relative', width: 216, height: 216 }}>
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                borderRadius: '50%',
+                background: `repeating-conic-gradient(from 0deg, ${COLORS.gold} 0deg 2.4deg, #7d631c 2.4deg 4.8deg)`,
+              }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                inset: 7,
+                borderRadius: '50%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: `radial-gradient(circle at 32% 26%, #1d4d3b 0%, ${COLORS.bg} 74%)`,
+                boxShadow: 'inset 0 2px 16px rgba(0,0,0,0.55), inset 0 -8px 20px rgba(0,0,0,0.35)',
+              }}
+            >
+              <div style={{ position: 'absolute', inset: 16, borderRadius: '50%', border: '1px dotted rgba(201,162,39,0.4)' }} />
+              <div style={{ textAlign: 'center', padding: '0 20px' }}>
+                <div style={{ color: COLORS.gold, fontFamily: "'Cairo', sans-serif", fontSize: 10, letterSpacing: '0.1em', marginBottom: 4 }}>
+                  إجمالي {monthLabel}
+                </div>
+                <div style={{ color: COLORS.textPrimary, fontFamily: "'IBM Plex Mono', monospace", fontSize: totalFontSize, fontWeight: 600 }}>
+                  {totalStr}
+                </div>
+                <div style={{ color: COLORS.gold, fontFamily: "'IBM Plex Mono', monospace", fontSize: 16, marginTop: 2 }}>
+                  {currency}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Category / person breakdown */}
+        {expenses.length > 0 && (
+          <React.Fragment>
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+              <div style={{ display: 'flex', gap: 4, padding: 4, borderRadius: 999, background: 'rgba(255,255,255,0.05)' }}>
+                <button
+                  type="button"
+                  onClick={() => setBreakdownView('type')}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 999,
+                    background: breakdownView === 'type' ? COLORS.gold : 'transparent',
+                    color: breakdownView === 'type' ? COLORS.bg : COLORS.textMuted,
+                    fontFamily: "'Cairo', sans-serif",
+                    fontSize: 12,
+                    fontWeight: breakdownView === 'type' ? 700 : 400,
+                  }}
+                >
+                  حسب النوع
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBreakdownView('person')}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 999,
+                    background: breakdownView === 'person' ? COLORS.gold : 'transparent',
+                    color: breakdownView === 'person' ? COLORS.bg : COLORS.textMuted,
+                    fontFamily: "'Cairo', sans-serif",
+                    fontSize: 12,
+                    fontWeight: breakdownView === 'person' ? 700 : 400,
+                  }}
+                >
+                  حسب الشخص
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10, marginBottom: 24 }}>
+              {breakdownView === 'type'
+                ? CATEGORIES.map((cat) => {
+                    const catTotal = categoryTotals[cat.id];
+                    const pct = total > 0 ? (catTotal / total) * 100 : 0;
+                    return (
+                      <div
+                        key={cat.id}
+                        style={{ borderRadius: 16, padding: 12, display: 'flex', flexDirection: 'column', gap: 8, background: COLORS.surface, border: `1px solid ${COLORS.surfaceBorder}` }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <div style={{ width: 28, height: 28, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', background: `${cat.color}26`, flexShrink: 0 }}>
+                            <Glyph size={15}>{cat.emoji}</Glyph>
+                          </div>
+                          <span style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {cat.label}
+                          </span>
+                        </div>
+                        <div style={{ color: COLORS.textPrimary, fontFamily: "'IBM Plex Mono', monospace", fontSize: 14, fontWeight: 600 }}>
+                          {formatAmount(catTotal)} {currency}
+                        </div>
+                        <div style={{ height: 6, borderRadius: 999, overflow: 'hidden', background: 'rgba(255,255,255,0.07)' }}>
+                          <div style={{ height: '100%', borderRadius: 999, width: `${pct}%`, background: cat.color, transition: 'width 0.5s' }} />
+                        </div>
+                      </div>
+                    );
+                  })
+                : PERSON_TAGS.map((p) => {
+                    const pTotal = personTotals[p.id];
+                    const pct = total > 0 ? (pTotal / total) * 100 : 0;
+                    return (
+                      <div
+                        key={p.id}
+                        style={{ borderRadius: 16, padding: 12, display: 'flex', flexDirection: 'column', gap: 8, background: COLORS.surface, border: `1px solid ${COLORS.surfaceBorder}` }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <div style={{ width: 28, height: 28, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(201,162,39,0.16)', flexShrink: 0 }}>
+                            <span style={{ color: COLORS.gold, fontFamily: "'Cairo', sans-serif", fontSize: 12, fontWeight: 700 }}>{p.letter}</span>
+                          </div>
+                          <span style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {p.label}
+                          </span>
+                        </div>
+                        <div style={{ color: COLORS.textPrimary, fontFamily: "'IBM Plex Mono', monospace", fontSize: 14, fontWeight: 600 }}>
+                          {formatAmount(pTotal)} {currency}
+                        </div>
+                        <div style={{ height: 6, borderRadius: 999, overflow: 'hidden', background: 'rgba(255,255,255,0.07)' }}>
+                          <div style={{ height: '100%', borderRadius: 999, width: `${pct}%`, background: COLORS.gold, transition: 'width 0.5s' }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+            </div>
+          </React.Fragment>
+        )}
+
+        {/* Add expense form */}
+        <div style={{ borderRadius: 16, padding: 16, marginBottom: 24, background: COLORS.surface, border: `1px solid ${COLORS.surfaceBorder}` }}>
+          <div style={{ color: COLORS.textPrimary, fontFamily: "'Cairo', sans-serif", fontSize: 14, fontWeight: 600, marginBottom: 12 }}>
+            إضافة غرض جديد
+          </div>
+
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="شو اشتريت؟ (خبز، منظف، ...)"
+            style={{
+              width: '100%',
+              marginBottom: 12,
+              padding: '10px 14px',
+              borderRadius: 12,
+              outline: 'none',
+              background: 'rgba(255,255,255,0.04)',
+              color: COLORS.textPrimary,
+              border: '1px solid rgba(255,255,255,0.08)',
+              fontFamily: "'Cairo', sans-serif",
+              fontSize: 14,
+            }}
+          />
+
+          <div style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 12, marginBottom: 6 }}>القسم</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+            {CATEGORIES.map((cat) => {
+              const active = category === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategory(cat.id)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6,
+                    padding: '6px 12px', borderRadius: 12,
+                    background: active ? cat.color : 'rgba(255,255,255,0.04)',
+                    color: active ? COLORS.bg : COLORS.textMuted,
+                    border: `1px solid ${active ? cat.color : 'rgba(255,255,255,0.08)'}`,
+                    fontFamily: "'Cairo', sans-serif", fontSize: 12, fontWeight: active ? 700 : 400,
+                  }}
+                >
+                  <Glyph size={14}>{cat.emoji}</Glyph>
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 12, marginBottom: 6 }}>لمين؟</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+            {PERSON_TAGS.map((p) => {
+              const active = person === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPerson(p.id)}
+                  style={{
+                    padding: '6px 12px', borderRadius: 12,
+                    background: active ? COLORS.gold : 'rgba(255,255,255,0.04)',
+                    color: active ? COLORS.bg : COLORS.textMuted,
+                    border: `1px solid ${active ? COLORS.gold : 'rgba(255,255,255,0.08)'}`,
+                    fontFamily: "'Cairo', sans-serif", fontSize: 12, fontWeight: active ? 700 : 400,
+                  }}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+            <input
+              type="number"
+              inputMode="decimal"
+              dir="ltr"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0.00"
+              min="0"
+              step="0.01"
+              style={{
+                flex: 1, padding: '10px 14px', borderRadius: 12, textAlign: 'right', outline: 'none',
+                background: 'rgba(255,255,255,0.04)', color: COLORS.textPrimary,
+                border: '1px solid rgba(255,255,255,0.08)', fontFamily: "'IBM Plex Mono', monospace", fontSize: 14,
+              }}
+            />
+            <input
+              type="date"
+              dir="ltr"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              style={{
+                flex: 1, padding: '10px 12px', borderRadius: 12, textAlign: 'right', outline: 'none',
+                background: 'rgba(255,255,255,0.04)', color: COLORS.textPrimary,
+                border: '1px solid rgba(255,255,255,0.08)', fontFamily: "'IBM Plex Mono', monospace", fontSize: 13,
+                colorScheme: 'dark',
+              }}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAdd}
+            disabled={!canAdd}
+            style={{
+              width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+              padding: '12px', borderRadius: 12, fontWeight: 600,
+              background: COLORS.gold, color: COLORS.bg, fontFamily: "'Cairo', sans-serif", fontSize: 14,
+              opacity: canAdd ? 1 : 0.45, cursor: canAdd ? 'pointer' : 'not-allowed',
+            }}
+          >
+            <Glyph size={16}>+</Glyph>
+            ضيف للدفتر
+          </button>
+        </div>
+
+        {/* Expense list */}
+        <div style={{ marginBottom: 24 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <span style={{ color: COLORS.textPrimary, fontFamily: "'Cairo', sans-serif", fontSize: 14, fontWeight: 600 }}>
+              العناصر المسجلة
+            </span>
+            {expenses.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ padding: '2px 8px', borderRadius: 999, background: 'rgba(255,255,255,0.06)', color: COLORS.textMuted, fontFamily: "'IBM Plex Mono', monospace", fontSize: 12 }}>
+                  {expenses.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  style={{ padding: 6, borderRadius: 8, background: 'rgba(201,162,39,0.14)', display: 'flex' }}
+                  aria-label="تنزيل كشف الأغراض"
+                >
+                  <Glyph size={14} color={COLORS.gold}>⬇</Glyph>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {sortedExpenses.length === 0 ? (
+            <div style={{ borderRadius: 16, padding: 24, textAlign: 'center', background: COLORS.surface, border: `1px solid ${COLORS.surfaceBorder}` }}>
+              <p style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 14, margin: 0 }}>
+                لسا ما ضفت شي... يلا سجّل أول غرض اشتريته!
+              </p>
+            </div>
+          ) : (
+            <div style={{ borderRadius: 16, overflow: 'hidden', background: COLORS.surface, border: `1px solid ${COLORS.surfaceBorder}` }}>
+              {sortedExpenses.map((expense, idx) => {
+                const cat = CATEGORIES.find((c) => c.id === expense.category) || CATEGORIES[3];
+                const personTag = PERSON_TAGS.find((p) => p.id === getPersonId(expense)) || PERSON_TAGS[2];
+                return (
+                  <div
+                    key={expense.id}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px',
+                      borderBottom: idx < sortedExpenses.length - 1 ? '1px solid rgba(255,255,255,0.055)' : 'none',
+                      animation: 'fadeSlideIn 0.35s ease-out',
+                    }}
+                  >
+                    <div style={{ width: 36, height: 36, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: `${cat.color}26`, flexShrink: 0 }}>
+                      <Glyph size={16}>{cat.emoji}</Glyph>
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ color: COLORS.textPrimary, fontFamily: "'Cairo', sans-serif", fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {expense.name}
+                      </div>
+                      <div style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 12 }}>
+                        {formatDate(expense.date)} · {personTag.label}
+                      </div>
+                    </div>
+                    <div style={{ color: COLORS.gold, fontFamily: "'IBM Plex Mono', monospace", fontSize: 14, fontWeight: 600, flexShrink: 0 }}>
+                      {formatAmount(expense.amount)} {currency}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(expense.id)}
+                      style={{ flexShrink: 0, padding: 6, borderRadius: 8, background: 'transparent', display: 'flex' }}
+                      aria-label="حذف"
+                    >
+                      <Glyph size={15}>🗑</Glyph>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {saveError && (
+          <p style={{ textAlign: 'center', marginBottom: 16, color: COLORS.danger, fontFamily: "'Cairo', sans-serif", fontSize: 12 }}>
+            صار خطأ بحفظ البيانات، جرب مرة ثانية
+          </p>
+        )}
+
+        {exportError && (
+          <p style={{ textAlign: 'center', marginBottom: 16, color: COLORS.danger, fontFamily: "'Cairo', sans-serif", fontSize: 12 }}>
+            صار خطأ بتصدير الملف، جرب مرة ثانية
+          </p>
+        )}
+
+        {/* Reset */}
+        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+          <button
+            type="button"
+            onClick={() => setShowResetConfirm(true)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px',
+              background: 'transparent', color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 12,
+            }}
+          >
+            <Glyph size={12}>↺</Glyph>
+            تصفير الشهر
+          </button>
+        </div>
+
+        <p style={{ textAlign: 'center', color: COLORS.textFaint, fontFamily: "'Cairo', sans-serif", fontSize: 11 }}>
+          بياناتك محفوظة على هالجهاز، ما بتضيع لما تسكر التطبيق
+        </p>
+      </div>
+
+      {/* Reset confirmation modal */}
+      {showResetConfirm && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(0,0,0,0.62)' }}
+          onClick={() => setShowResetConfirm(false)}
+        >
+          <div
+            style={{ width: '100%', maxWidth: 320, borderRadius: 16, padding: 20, background: COLORS.surface, border: '1px solid rgba(201,162,39,0.28)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
+              <h3 style={{ color: COLORS.textPrimary, fontFamily: "'Cairo', sans-serif", fontSize: 15, fontWeight: 600, margin: 0 }}>
+                تصفير كل المصاريف؟
+              </h3>
+              <button type="button" onClick={() => setShowResetConfirm(false)} style={{ background: 'transparent' }} aria-label="إغلاق">
+                <Glyph size={16} color={COLORS.textMuted}>✕</Glyph>
+              </button>
+            </div>
+            <p style={{ color: COLORS.textMuted, fontFamily: "'Cairo', sans-serif", fontSize: 13, marginTop: 0, marginBottom: 20 }}>
+              رح تنمسح كل العناصر المسجلة وما رح تقدر ترجعها. متأكد؟
+            </p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => setShowResetConfirm(false)}
+                style={{ flex: 1, padding: '10px', borderRadius: 12, background: 'rgba(255,255,255,0.06)', color: COLORS.textPrimary, fontFamily: "'Cairo', sans-serif", fontSize: 13 }}
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={handleReset}
+                style={{ flex: 1, padding: '10px', borderRadius: 12, fontWeight: 600, background: COLORS.danger, color: '#fff', fontFamily: "'Cairo', sans-serif", fontSize: 13 }}
+              >
+                تصفير
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<HouseholdExpenses />);
+window.__appMounted = true;
+</script>
+
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    });
+  }
+</script>
+</body>
+</html>
